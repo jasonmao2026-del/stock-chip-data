@@ -248,3 +248,305 @@ print("Collection finished")
 
 if not result["stocks"]:
     raise SystemExit("All requests failed")
+
+# ======================================
+# V3.0 日K线、成交量、均线、OBV采集
+# ======================================
+
+import akshare as ak
+import pandas as pd
+import numpy as np
+import json
+import time
+import os
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+
+DATA_FILE = "latest.json"
+
+with open(DATA_FILE, "r", encoding="utf-8") as f:
+    database = json.load(f)
+
+now = datetime.now(ZoneInfo("Asia/Shanghai"))
+
+start_date = (
+    now - timedelta(days=400)
+).strftime("%Y%m%d")
+
+volume_success = 0
+volume_errors = {}
+
+for code, stock in database["stocks"].items():
+
+    name = stock["name"]
+    stock.pop("technical", None)
+    stock.pop("kline_history", None)
+
+    try:
+        trade_date = stock["latest"]["日期"]
+
+        df = None
+
+        # 接口失败自动重试
+        for attempt in range(3):
+            try:
+                df = ak.stock_zh_a_hist(
+                    symbol=code,
+                    period="daily",
+                    start_date=start_date,
+                    end_date=trade_date.replace("-", ""),
+                    adjust="qfq",
+                    timeout=20
+                )
+
+                if df is None or df.empty:
+                    raise ValueError("日K线为空")
+
+                break
+
+            except Exception:
+                if attempt == 2:
+                    raise
+                time.sleep(3)
+
+        df["日期"] = pd.to_datetime(df["日期"])
+
+        df = df.sort_values("日期")
+        df = df.drop_duplicates("日期")
+
+        df = df[
+            df["日期"] <= pd.Timestamp(trade_date)
+        ].reset_index(drop=True)
+
+        if len(df) < 61:
+            raise ValueError("历史交易日不足61日")
+
+        if df.iloc[-1]["日期"].strftime(
+            "%Y-%m-%d"
+        ) != trade_date:
+            raise ValueError("K线与筹码日期不一致")
+
+        cols = [
+            "开盘", "收盘", "最高", "最低",
+            "成交量", "成交额", "换手率", "涨跌幅"
+        ]
+
+        for col in cols:
+            df[col] = pd.to_numeric(
+                df[col], errors="coerce"
+            )
+
+        if not np.isfinite(
+            df[cols].to_numpy(dtype=float)
+        ).all():
+            raise ValueError("K线存在无效数值")
+
+        if (df["成交量"] < 0).any():
+            raise ValueError("成交量异常")
+
+        # 计算移动平均线
+        for n in [5, 10, 20, 60]:
+            df[f"MA{n}"] = (
+                df["收盘"].rolling(n).mean()
+            )
+
+        # 前20日平均成交量，不含当天
+        df["VOL_MA20"] = (
+            df["成交量"]
+            .shift(1)
+            .rolling(20)
+            .mean()
+        )
+
+        df["VOL_RATIO20"] = (
+            df["成交量"] /
+            df["VOL_MA20"].replace(0, np.nan)
+        )
+
+        # OBV能量潮
+        direction = np.sign(
+            df["收盘"].diff()
+        ).fillna(0)
+
+        df["OBV"] = (
+            direction * df["成交量"]
+        ).cumsum()
+
+        df["OBV_MA20"] = (
+            df["OBV"].rolling(20).mean()
+        )
+
+        # 前20日、60日压力位
+        df["HIGH20"] = (
+            df["最高"].shift(1).rolling(20).max()
+        )
+
+        df["HIGH60"] = (
+            df["最高"].shift(1).rolling(60).max()
+        )
+
+        df["LOW20"] = (
+            df["最低"].shift(1).rolling(20).min()
+        )
+
+        last = df.iloc[-1]
+
+        close = float(last["收盘"])
+        volume = float(last["成交量"])
+        avg20 = float(last["VOL_MA20"])
+
+        if avg20 <= 0 or close <= 0:
+            raise ValueError("成交量或价格异常")
+
+        ratio = volume / avg20
+
+        # 最近一年最高价及回撤
+        year_start = (
+            pd.Timestamp(trade_date)
+            - pd.Timedelta(days=365)
+        )
+
+        year_df = df[df["日期"] >= year_start]
+
+        high_year = float(year_df["最高"].max())
+
+        drawdown = (
+            1 - close / high_year
+        ) * 100
+
+        # 量能状态
+        if ratio >= 3:
+            volume_signal = "异常放量"
+        elif ratio >= 2:
+            volume_signal = "显著放量"
+        elif ratio >= 1.5:
+            volume_signal = "放量"
+        elif ratio >= 1.2:
+            volume_signal = "温和放量"
+        elif ratio < 0.7:
+            volume_signal = "明显缩量"
+        else:
+            volume_signal = "正常"
+
+        # 量价突破初筛
+        breakout = (
+            close > float(last["HIGH20"])
+            and ratio >= 1.5
+            and close > float(last["MA20"])
+        )
+
+        technical = {
+            "日期": trade_date,
+            "收盘价": round(close, 2),
+            "涨跌幅": float(last["涨跌幅"]),
+            "当日成交量": int(volume),
+            "前20日平均成交量": round(avg20, 2),
+            "20日相对成交量": round(ratio, 3),
+            "成交量单位": "手",
+            "成交额": float(last["成交额"]),
+            "换手率": float(last["换手率"]),
+
+            "MA5": round(float(last["MA5"]), 2),
+            "MA10": round(float(last["MA10"]), 2),
+            "MA20": round(float(last["MA20"]), 2),
+            "MA60": round(float(last["MA60"]), 2),
+
+            "OBV": float(last["OBV"]),
+            "OBV_MA20": float(last["OBV_MA20"]),
+            "OBV近5日变化": float(
+                df["OBV"].iloc[-1] -
+                df["OBV"].iloc[-6]
+            ),
+
+            "前20日最高价": float(last["HIGH20"]),
+            "前60日最高价": float(last["HIGH60"]),
+            "前20日最低价": float(last["LOW20"]),
+
+            "近一年最高价": round(high_year, 2),
+            "近一年高点回撤": round(drawdown, 2),
+            "一年窗口K线数量": len(year_df),
+
+            "量能状态": volume_signal,
+            "放量突破": bool(breakout),
+            "数据状态": "SUCCESS"
+        }
+
+        # 保留最近120日K线
+        history = df.tail(120).copy()
+
+        history["日期"] = (
+            history["日期"].dt.strftime("%Y-%m-%d")
+        )
+
+        history_cols = [
+            "日期", "开盘", "收盘", "最高",
+            "最低", "成交量", "成交额",
+            "涨跌幅", "换手率",
+            "MA5", "MA10", "MA20", "MA60",
+            "VOL_MA20", "VOL_RATIO20", "OBV"
+        ]
+
+        records = json.loads(
+            history[history_cols].to_json(
+                orient="records",
+                force_ascii=False
+            )
+        )
+
+        stock["technical"] = technical
+        stock["kline_history"] = records
+
+        volume_success += 1
+
+        print(
+            f"{name} 量价SUCCESS | "
+            f"成交量:{int(volume)}手 | "
+            f"20日均量:{avg20:.0f}手 | "
+            f"相对成交量:{ratio:.2f}倍 | "
+            f"{volume_signal} | "
+            f"突破:{breakout}",
+            flush=True
+        )
+
+    except Exception as e:
+        volume_errors[code] = str(e)
+        stock["technical"] = {
+            "数据状态": "FAILED",
+            "错误": str(e)
+        }
+        print(name, "量价FAILED", str(e), flush=True)
+
+    time.sleep(0.5)
+
+# 记录量价采集状态
+database["technical_updated_at"] = (
+    datetime.now(
+        ZoneInfo("Asia/Shanghai")
+    ).isoformat()
+)
+
+database["technical_success_count"] = volume_success
+database["technical_total_count"] = len(
+    database["stocks"]
+)
+database["technical_errors"] = volume_errors
+
+# 安全写入，避免产生不完整文件
+temp_file = DATA_FILE + ".tmp"
+
+with open(temp_file, "w", encoding="utf-8") as f:
+    json.dump(
+        database,
+        f,
+        ensure_ascii=False,
+        indent=2,
+        allow_nan=False
+    )
+
+os.replace(temp_file, DATA_FILE)
+
+print("================================")
+print("筹码+量价数据采集完成")
+print("量价成功数量:", volume_success)
+print("量价失败数量:", len(volume_errors))
+print("================================")
