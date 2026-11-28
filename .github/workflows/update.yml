@@ -1,0 +1,46 @@
+
+name: Update Stock Chip Data
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '40 7 * * 1-5'
+    - cron: '20 10 * * 1-5'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: stock-chip-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install AKShare
+        run: pip install akshare==1.20.70
+
+      - name: Collect stock data
+        run: python collect.py
+
+      - name: Save latest data
+        if: always()
+        run: |
+          git config user.name "Stock Data Bot"
+          git config user.email "bot@users.noreply.github.com"
+          if [ -f latest.json ]; then
+            git add latest.json
+            git diff --cached --quiet || git commit -m "Update stock chip data"
+            git push
+          fi
