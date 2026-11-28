@@ -296,7 +296,6 @@ for code, stock in database["stocks"].items():
                     start_date=start_date,
                     end_date=trade_date.replace("-", ""),
                     adjust="qfq",
-                    timeout=20
                 )
 
                 if df is None or df.empty:
