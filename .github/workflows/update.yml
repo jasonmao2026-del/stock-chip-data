@@ -1,8 +1,12 @@
 
 name: Update Stock Chip Data
 
-on:
-  workflow_dispatch:
+"on":
+  workflow_dispatch: {}
+  push:
+    paths:
+      - 'collect.py'
+      - '.github/workflows/update.yml'
   schedule:
     - cron: '40 7 * * 1-5'
     - cron: '20 10 * * 1-5'
@@ -10,21 +14,15 @@ on:
 permissions:
   contents: write
 
-concurrency:
-  group: stock-chip-update
-  cancel-in-progress: false
-
 jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Setup Python
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
@@ -34,13 +32,10 @@ jobs:
       - name: Collect stock data
         run: python collect.py
 
-      - name: Save latest data
-        if: always()
+      - name: Save data
         run: |
           git config user.name "Stock Data Bot"
           git config user.email "bot@users.noreply.github.com"
-          if [ -f latest.json ]; then
-            git add latest.json
-            git diff --cached --quiet || git commit -m "Update stock chip data"
-            git push
-          fi
+          git add latest.json
+          git diff --cached --quiet || git commit -m "Update chip data"
+          git push
