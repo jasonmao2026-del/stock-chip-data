@@ -290,7 +290,7 @@ for code, stock in database["stocks"].items():
         # 接口失败自动重试
         for attempt in range(3):
             try:
-                df = ak.stock_zh_a_hist(
+                df = ak.stock_zh_a_hist_em(
                     symbol=code,
                     period="daily",
                     start_date=start_date,
