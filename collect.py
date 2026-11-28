@@ -298,7 +298,7 @@ def save_json(filename, data, compact=False):
 def get_trade_calendar():
 
     calendar = retry_request(
-        lambda: ak.tool_trade_date_hist_sina()
+        lambda: ak.calendar_trade_date_hist_sina()
     )
 
     dates = pd.to_datetime(
